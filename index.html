@@ -91,7 +91,7 @@
   <div class="st">Руль: <span id="tilt-t" style="color:#38bdf8">Кнопки</span></div>
   <div class="st">★ <span id="str-t" style="color:#facc15">0</span> • <span id="spd-t" style="color:#4ade80">0 км/ч</span></div>
   <div class="st">
-    <button class="ui-btn" onclick="toggleSound()" id="snd-b">Звук: ВКЛ</button>
+    <button class="ui-btn" onclick="toggleSound()" id="snd-b">Звук: ВКЛ</button><button class="ui-btn" style="background:#dc2626; margin-left:6px;" onclick="exitGameApp()">✕ Выход</button>
     <button class="ui-btn" style="background:#475569;" onclick="initTrack(trackLvl)">Заново</button>
   </div>
 </div>
@@ -1139,6 +1139,31 @@ function animate() {
   requestAnimationFrame(animate);
 }
 animate();
+</script>
+<style>
+  #exit-overlay {
+    display: none; position: fixed; inset: 0; background: #090d16; z-index: 9999;
+    flex-direction: column; align-items: center; justify-content: center; text-align: center;
+    color: #f8fafc; font-family: 'Segoe UI', sans-serif; padding: 20px;
+  }
+</style>
+<div id="exit-overlay">
+  <div style="font-size: 56px; margin-bottom: 12px;">🌙 ⭐</div>
+  <h1 style="color: #facc15; margin: 0 0 12px 0; font-size: 28px;">До свидания, Миша!</h1>
+  <p style="font-size: 18px; color: #cbd5e1; max-width: 440px; line-height: 1.5; margin: 0 0 26px 0;">
+    Игра выключена. Теперь можно просто нажать круглую кнопку <b>«Домой»</b> внизу планшета!
+  </p>
+  <button onclick="document.getElementById('exit-overlay').style.display='none'" style="background: #2563eb; color: #fff; border: none; border-radius: 14px; padding: 12px 26px; font-size: 16px; font-weight: 700; cursor: pointer;">
+    Вернуться в игру ▶
+  </button>
+</div>
+<script>
+function exitGameApp() {
+  try { if (typeof stopRaceMusic === 'function') stopRaceMusic(); } catch (e) {}
+  try { if ('speechSynthesis' in window) window.speechSynthesis.cancel(); } catch (e) {}
+  try { window.close(); } catch (e) {}
+  document.getElementById('exit-overlay').style.display = 'flex';
+}
 </script>
 </body>
 </html>
