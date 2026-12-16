@@ -88,7 +88,7 @@
   <div class="st">Финиш: <div class="bar"><div id="dist-fill"></div></div></div>
   <div class="st">Ускорение: <div class="bar"><div id="fuel-fill"></div></div></div>
   <div class="st">Костюм: <span id="cst-t" style="color:#f472b6">Гонщик</span></div>
-  <div class="st">Руль: <span id="tilt-t" style="color:#38bdf8">Кнопки</span></div>
+  <div class="st" onclick="invertGyroAxis()" style="cursor:pointer;" title="Нажми, если руль повёрнут в другую сторону">Руль: <span id="tilt-t" style="color:#38bdf8">Кнопки</span></div>
   <div class="st">Очки: <span id="str-t" style="color:#facc15">0</span> • <span id="spd-t" style="color:#4ade80">0 км/ч</span></div>
   <div class="st">
     <button class="ui-btn" onclick="toggleSound()" id="snd-b">Звук: ВКЛ</button><button class="ui-btn" style="background:#dc2626; margin-left:6px;" onclick="exitGameApp()">✕ Выход</button>
@@ -175,12 +175,12 @@ function startEngineSound() {
   // Низкий рокот двигателя + глубокий обертон выхлопа
   engineOsc.type = 'sawtooth';
   engineSubOsc.type = 'triangle';
-  engineOsc.frequency.setValueAtTime(42, audioCtx.currentTime);
-  engineSubOsc.frequency.setValueAtTime(21, audioCtx.currentTime);
+  engineOsc.frequency.setValueAtTime(68, audioCtx.currentTime);
+  engineSubOsc.frequency.setValueAtTime(102, audioCtx.currentTime);
 
   // Мягкий фильтр низких частот убирает «писк» и оставляет приятное урчание мотора
   engineFilter.type = 'lowpass';
-  engineFilter.frequency.setValueAtTime(140, audioCtx.currentTime);
+  engineFilter.frequency.setValueAtTime(320, audioCtx.currentTime);
   engineFilter.Q.setValueAtTime(2.5, audioCtx.currentTime);
 
   engineGain.gain.setValueAtTime(0.028, audioCtx.currentTime);
@@ -201,11 +201,11 @@ function updateEngineSound(speed, isRunning) {
     engineGain.gain.setTargetAtTime(0.0001, now, 0.08);
     return;
   }
-  const rpm = 38 + speed * 58; // Плавный рост оборотов от 38 до ~95 Гц
+  const rpm = 65 + speed * 85; // Плавный рост оборотов от 38 до ~95 Гц
   engineOsc.frequency.setTargetAtTime(rpm, now, 0.06);
-  engineSubOsc.frequency.setTargetAtTime(rpm * 0.5, now, 0.06);
-  engineFilter.frequency.setTargetAtTime(125 + speed * 190, now, 0.08);
-  engineGain.gain.setTargetAtTime(autoDrive ? 0.035 : 0.015, now, 0.08);
+  engineSubOsc.frequency.setTargetAtTime(rpm * 1.5, now, 0.06);
+  engineFilter.frequency.setTargetAtTime(260 + speed * 320, now, 0.08);
+  engineGain.gain.setTargetAtTime(autoDrive ? 0.065 : 0.025, now, 0.08);
 }
 
 function stopEngineSound() {
@@ -707,33 +707,65 @@ function buildTrackMesh(theme) {
   worldObjects.add(milaG);
 }
 const ctrl = { left: false, right: false, gas: false, brake: false };
-let tiltSteer = 0, gyroActive = false;
+let tiltSteer = 0, gyroActive = false, gyroInvert = 1;
+let baseBeta = null, baseGamma = null;
+
+function invertGyroAxis() {
+  gyroInvert *= -1;
+  const el = document.getElementById('tilt-t');
+  if (el && gyroActive) el.textContent = gyroInvert > 0 ? 'Наклон 📱' : 'Наклон 🔄';
+}
 
 function enableGyroscope() {
-  function handleOrientation(e) {
-    // Определяем наклон в альбомной и портретной ориентации планшета
-    const isLandscape = window.innerWidth >= window.innerHeight;
-    let rawAngle = isLandscape ? e.beta : e.gamma;
-    // На некоторых устройствах в альбомном режиме угол инвертирован
-    if (isLandscape && screen.orientation && screen.orientation.angle === 270) rawAngle = -rawAngle;
-    if (rawAngle === null || rawAngle === undefined) return;
+  baseBeta = null;
+  baseGamma = null;
+
+  function onOrient(e) {
+    if (e.beta === null && e.gamma === null) return;
+    if (baseBeta === null) { baseBeta = e.beta || 0; baseGamma = e.gamma || 0; }
+
+    const dBeta = (e.beta || 0) - baseBeta;
+    const dGamma = (e.gamma || 0) - baseGamma;
+    // Автоматически берём ту ось, по которой планшет реально наклоняют в альбомном режиме
+    const raw = Math.abs(dBeta) >= Math.abs(dGamma) ? dBeta : dGamma;
 
     gyroActive = true;
-    document.getElementById('tilt-t').textContent = 'Наклон 📱';
-    // Мёртвая зона 1.5 градуса, полный поворот уже при лёгком наклоне на 11 градусов
-    if (Math.abs(rawAngle) < 1.5) tiltSteer = 0;
-    else tiltSteer = Math.max(-1, Math.min(1, -rawAngle / 11));
+    const el = document.getElementById('tilt-t');
+    if (el) el.textContent = gyroInvert > 0 ? 'Наклон 📱' : 'Наклон 🔄';
+
+    if (Math.abs(raw) < 2.0) tiltSteer = 0;
+    else tiltSteer = Math.max(-1, Math.min(1, (-raw / 14) * gyroInvert));
+  }
+
+  function onMotion(e) {
+    // Запасной канал через акселерометр, если deviceorientation заблокирован на планшете
+    if (gyroActive) return;
+    const acc = e.accelerationIncludingGravity;
+    if (!acc || (acc.x === null && acc.y === null)) return;
+    const isLand = window.innerWidth >= window.innerHeight;
+    const gVal = isLand ? (acc.y || 0) : (acc.x || 0);
+    if (Math.abs(gVal) > 0.35) {
+      const el = document.getElementById('tilt-t');
+      if (el) el.textContent = 'Аксел. 📱';
+      tiltSteer = Math.max(-1, Math.min(1, (-gVal / 3.2) * gyroInvert));
+    } else {
+      tiltSteer = 0;
+    }
   }
 
   if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
     DeviceOrientationEvent.requestPermission()
-      .then(res => { if (res === 'granted') window.addEventListener('deviceorientation', handleOrientation); })
-      .catch(() => {});
-  } else if (typeof DeviceOrientationEvent !== 'undefined') {
-    window.addEventListener('deviceorientation', handleOrientation);
+      .then(res => {
+        if (res === 'granted') {
+          window.addEventListener('deviceorientation', onOrient);
+          window.addEventListener('devicemotion', onMotion);
+        }
+      }).catch(() => {});
+  } else {
+    window.addEventListener('deviceorientation', onOrient);
+    window.addEventListener('devicemotion', onMotion);
   }
 }
-
 function bindTouchBtn(id, key) {
   const el = document.getElementById(id);
   const on = e => { e.preventDefault(); ctrl[key] = true; el.style.transform = 'scale(0.93)'; };
@@ -863,10 +895,11 @@ function startCountdown() {
 }
 function startQuadGame() {
   document.getElementById('start-modal').style.display = 'none';
-  enableGyroscope();
   if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
   if (audioCtx.state === 'suspended') audioCtx.resume();
+  startEngineSound();
   playTone(440, 0.15);
+  enableGyroscope();
   initTrack(1);
 }
 
