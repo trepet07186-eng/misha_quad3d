@@ -86,10 +86,10 @@
 <div id="hud">
   <div class="st">Трасса: <span id="tr-t" style="color:#fbbf24">1 (Лес)</span></div><div class="st">Место: <span id="pos-t" style="color:#4ade80; font-size:15px;">1 / 4</span></div><div class="st">Время: <span id="tmr-t" style="color:#38bdf8; font-size:15px;">01:30</span></div>
   <div class="st">Финиш: <div class="bar"><div id="dist-fill"></div></div></div>
-  <div class="st">Топливо: <div class="bar"><div id="fuel-fill"></div></div></div>
+  <div class="st">Ускорение: <div class="bar"><div id="fuel-fill"></div></div></div>
   <div class="st">Костюм: <span id="cst-t" style="color:#f472b6">Гонщик</span></div>
   <div class="st">Руль: <span id="tilt-t" style="color:#38bdf8">Кнопки</span></div>
-  <div class="st">★ <span id="str-t" style="color:#facc15">0</span> • <span id="spd-t" style="color:#4ade80">0 км/ч</span></div>
+  <div class="st">Очки: <span id="str-t" style="color:#facc15">0</span> • <span id="spd-t" style="color:#4ade80">0 км/ч</span></div>
   <div class="st">
     <button class="ui-btn" onclick="toggleSound()" id="snd-b">Звук: ВКЛ</button><button class="ui-btn" style="background:#dc2626; margin-left:6px;" onclick="exitGameApp()">✕ Выход</button>
     <button class="ui-btn" style="background:#475569;" onclick="initTrack(trackLvl)">Заново</button>
@@ -98,8 +98,7 @@
 
 <div class="touch-btn" id="btn-left">◀</div>
 <div class="touch-btn" id="btn-right">▶</div>
-<div class="touch-btn" id="btn-brake">ТОРМОЗ</div>
-<div class="touch-btn" id="btn-gas">ГАЗ 🔥</div>
+<div class="touch-btn" id="btn-drive" style="right: 24px; width: 126px; height: 84px; background: rgba(220, 38, 38, 0.85); font-size: 17px; cursor: pointer;">СТОП 🛑</div>
 
 <div id="countdown-box" style="display:none; position:fixed; top:38%; left:50%; transform:translate(-50%,-50%); font-size:84px; font-weight:900; color:#facc15; text-shadow:0 6px 24px rgba(0,0,0,0.85); z-index:22; pointer-events:none; font-family:Segoe UI, sans-serif;">3</div>
 <div id="modal">
@@ -160,11 +159,77 @@ function playTone(freq, dur, type = 'sine', delay = 0) {
   osc.start(audioCtx.currentTime + delay); osc.stop(audioCtx.currentTime + delay + dur);
 }
 let bgmTimer = null, bgmStep = 0;
-const BGM_BASS = [110, 110, 130.81, 146.83, 110, 110, 164.81, 146.83];
-const BGM_LEAD = [440, 0, 523.25, 587.33, 659.25, 587.33, 523.25, 493.88, 440, 0, 659.25, 783.99, 659.25, 587.33, 523.25, 587.33];
+let engineOsc = null, engineSubOsc = null, engineGain = null, engineFilter = null;
+
+function startEngineSound() {
+  if (!soundOn) return;
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  if (engineOsc) return;
+
+  engineOsc = audioCtx.createOscillator();
+  engineSubOsc = audioCtx.createOscillator();
+  engineFilter = audioCtx.createBiquadFilter();
+  engineGain = audioCtx.createGain();
+
+  // Низкий рокот двигателя + глубокий обертон выхлопа
+  engineOsc.type = 'sawtooth';
+  engineSubOsc.type = 'triangle';
+  engineOsc.frequency.setValueAtTime(42, audioCtx.currentTime);
+  engineSubOsc.frequency.setValueAtTime(21, audioCtx.currentTime);
+
+  // Мягкий фильтр низких частот убирает «писк» и оставляет приятное урчание мотора
+  engineFilter.type = 'lowpass';
+  engineFilter.frequency.setValueAtTime(140, audioCtx.currentTime);
+  engineFilter.Q.setValueAtTime(2.5, audioCtx.currentTime);
+
+  engineGain.gain.setValueAtTime(0.028, audioCtx.currentTime);
+
+  engineOsc.connect(engineFilter);
+  engineSubOsc.connect(engineFilter);
+  engineFilter.connect(engineGain);
+  engineGain.connect(audioCtx.destination);
+
+  engineOsc.start();
+  engineSubOsc.start();
+}
+
+function updateEngineSound(speed, isRunning) {
+  if (!engineOsc || !audioCtx) return;
+  const now = audioCtx.currentTime;
+  if (!soundOn || !isRunning) {
+    engineGain.gain.setTargetAtTime(0.0001, now, 0.08);
+    return;
+  }
+  const rpm = 38 + speed * 58; // Плавный рост оборотов от 38 до ~95 Гц
+  engineOsc.frequency.setTargetAtTime(rpm, now, 0.06);
+  engineSubOsc.frequency.setTargetAtTime(rpm * 0.5, now, 0.06);
+  engineFilter.frequency.setTargetAtTime(125 + speed * 190, now, 0.08);
+  engineGain.gain.setTargetAtTime(autoDrive ? 0.035 : 0.015, now, 0.08);
+}
+
+function stopEngineSound() {
+  if (engineOsc) {
+    try { engineOsc.stop(); engineSubOsc.stop(); } catch (e) {}
+    engineOsc = null; engineSubOsc = null; engineGain = null; engineFilter = null;
+  }
+}
+
+// Надёжный бодрый гоночный трек (простой одномерный массив частот без вложенных скобок)
+const RACE_NOTES = [
+  330, 0, 392, 440, 523, 0, 440, 392,
+  330, 0, 294, 330, 392, 0, 330, 0,
+  440, 0, 523, 587, 659, 0, 587, 523,
+  494, 0, 392, 440, 494, 0, 392, 0
+];
+const RACE_BASS = [
+  110, 110, 131, 131, 147, 147, 165, 165,
+  110, 110, 98,  98,  131, 131, 165, 165
+];
 
 function startRaceMusic() {
   stopRaceMusic();
+  startEngineSound();
   bgmStep = 0;
   bgmTimer = setInterval(() => {
     if (!soundOn || gameState !== 'play') return;
@@ -172,33 +237,40 @@ function startRaceMusic() {
     if (audioCtx.state === 'suspended') audioCtx.resume();
 
     const now = audioCtx.currentTime;
-    // Драйвовый бас
-    const bFreq = BGM_BASS[bgmStep % BGM_BASS.length];
-    const bOsc = audioCtx.createOscillator(), bGain = audioCtx.createGain();
-    bOsc.type = 'sawtooth';
-    bOsc.frequency.setValueAtTime(bFreq, now);
-    bGain.gain.setValueAtTime(0.055, now);
-    bGain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
-    bOsc.connect(bGain); bGain.connect(audioCtx.destination);
-    bOsc.start(now); bOsc.stop(now + 0.16);
+    const note = RACE_NOTES[bgmStep % RACE_NOTES.length];
+    const bass = RACE_BASS[Math.floor(bgmStep / 2) % RACE_BASS.length];
 
-    // Бодрая мелодия
-    const lFreq = BGM_LEAD[bgmStep % BGM_LEAD.length];
-    if (lFreq > 0) {
-      const lOsc = audioCtx.createOscillator(), lGain = audioCtx.createGain();
-      lOsc.type = 'triangle';
-      lOsc.frequency.setValueAtTime(lFreq, now);
-      lGain.gain.setValueAtTime(0.065, now);
-      lGain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
-      lOsc.connect(lGain); lGain.connect(audioCtx.destination);
-      lOsc.start(now); lOsc.stop(now + 0.18);
+    if (note > 0) {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(note, now);
+      gain.gain.setValueAtTime(0.09, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.16);
+    }
+
+    if (bgmStep % 2 === 0 && bass > 0) {
+      const bOsc = audioCtx.createOscillator();
+      const bGain = audioCtx.createGain();
+      bOsc.type = 'sine';
+      bOsc.frequency.setValueAtTime(bass, now);
+      bGain.gain.setValueAtTime(0.08, now);
+      bGain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+      bOsc.connect(bGain);
+      bGain.connect(audioCtx.destination);
+      bOsc.start(now);
+      bOsc.stop(now + 0.28);
     }
     bgmStep++;
-  }, 190);
+  }, 180);
 }
-
 function stopRaceMusic() {
   if (bgmTimer) { clearInterval(bgmTimer); bgmTimer = null; }
+  stopEngineSound();
 }
 
 function playCrowdCheer(duration = 2.8) {
@@ -208,7 +280,6 @@ function playCrowdCheer(duration = 2.8) {
   const length = Math.floor(sampleRate * duration);
   const buffer = audioCtx.createBuffer(1, length, sampleRate);
   const data = buffer.getChannelData(0);
-  // Генерация шума толпы с волнами аплодисментов
   for (let i = 0; i < length; i++) {
     const t = i / sampleRate;
     const clapWave = 0.65 + 0.35 * Math.sin(t * 28) * Math.cos(t * 11);
@@ -237,7 +308,6 @@ function playCrowdCheer(duration = 2.8) {
 
 function playWinMusic(isPodium = true) {
   stopRaceMusic();
-  // Торжественные фанфары
   const fanfare = [
     [523.25, 0.16, 0.00],
     [659.25, 0.16, 0.15],
@@ -250,7 +320,6 @@ function playWinMusic(isPodium = true) {
     playTone(f, dur, 'sawtooth', del);
     playTone(f * 0.5, dur, 'triangle', del);
   });
-  // Крики и аплодисменты трибун
   playCrowdCheer(isPodium ? 3.2 : 1.8);
 }
 
@@ -260,7 +329,6 @@ function toggleSound() {
   if (!soundOn) stopRaceMusic();
   else if (gameState === 'play') startRaceMusic();
 }
-
 // Извилистая трасса с крутыми поворотами и холмами
 let trackSeed = 1, trackLength = 1650;
 function getRoadCenterX(z) {
@@ -273,14 +341,10 @@ function getRoadCenterX(z) {
 function getTerrainHeight(x, z) {
   if (z > -10) return 0;
   const dist = -z - 10;
-  const cx = getRoadCenterX(z);
-  const offset = x - cx;
-  const hill1 = Math.sin(dist * 0.038 + trackSeed) * 2.6;
-  const hill2 = Math.cos(dist * 0.095 + trackSeed * 1.7) * 1.1;
-  const bank = Math.max(0, Math.abs(offset) - 6.8);
-  return hill1 + hill2 + bank * bank * 0.28;
+  const hill1 = Math.sin(dist * 0.032 + trackSeed) * 2.8;
+  const hill2 = Math.cos(dist * 0.075 + trackSeed * 1.5) * 1.15;
+  return hill1 + hill2;
 }
-
 // Сборка обтекаемого 3D-квадроцикла (мультяшно-реалистичный стиль)
 const quadGroup = new THREE.Group();
 scene.add(quadGroup);
@@ -511,160 +575,135 @@ let qYaw = 0, qPitch = 0, qRoll = 0, onGround = true;
 
 const TRACK_THEMES = [
   { name: 'Лес',     sky: 0x38bdf8, ground: 0x22c55e, road: 0xb45309, tree: 0x15803d },
-  { name: 'Пустыня', sky: 0xfbbf24, ground: 0xfacc15, road: 0xd97706, tree: 0x16a34a },
+  { name: 'Пустыня', sky: 0xfde68a, ground: 0xe6ccb2, road: 0x7f5539, tree: 0x606c38 },
   { name: 'Зима',    sky: 0x93c5fd, ground: 0xf1f5f9, road: 0x64748b, tree: 0x0f766e }
 ];
 
 function buildTrackMesh(theme) {
   while (worldObjects.children.length > 0) worldObjects.remove(worldObjects.children[0]);
-  starsList = []; fuelList = []; costumeGifts = []; rampList = [];
+  starsList = []; fuelList = []; costumeGifts = []; rampList = []; checkpoints = [];
 
-  // Широкое полотно земли (160м шириной) с запасом до и после финиша, чтобы нигде не было «пустоты»
-  const segX = 48, segZ = 220;
-  const width = 160, len = trackLength + 160;
-  const geo = new THREE.PlaneGeometry(width, len, segX, segZ);
-  geo.rotateX(-Math.PI / 2);
-  geo.translate(0, 0, -len / 2 + 45);
+  const gWidth = 360, gLen = trackLength + 260;
+  const groundGeo = new THREE.PlaneGeometry(gWidth, gLen, 36, 180);
+  groundGeo.rotateX(-Math.PI / 2);
+  groundGeo.translate(0, 0, -gLen / 2 + 80);
 
-  const posAttr = geo.attributes.position;
-  const colors = [];
-  const cRoad = new THREE.Color(theme.road);
-  const cCurbRed = new THREE.Color(0xef4444);
-  const cCurbWhite = new THREE.Color(0xf8fafc);
-  const cGrass = new THREE.Color(theme.ground);
-  const cHill = new THREE.Color(theme.tree);
-
-  for (let i = 0; i < posAttr.count; i++) {
-    const vx = posAttr.getX(i);
-    const vz = posAttr.getZ(i);
-    let vy = getTerrainHeight(vx, vz);
-    const distFromCenter = Math.abs(vx - getRoadCenterX(vz));
-    // Вдали по бокам поднимаем живописные холмы, закрывающие горизонт
-    if (distFromCenter > 22) {
-      vy += Math.sin(vx * 0.08 + vz * 0.04) * 5.5 + (distFromCenter - 22) * 0.25;
-    }
-    posAttr.setY(i, vy);
-
-    let col = cGrass;
-    if (distFromCenter < 4.6) col = cRoad;
-    else if (distFromCenter < 5.5) col = (Math.floor(Math.abs(vz) / 4) % 2 === 0) ? cCurbRed : cCurbWhite;
-    else if (distFromCenter > 26) col = cHill;
-    colors.push(col.r, col.g, col.b);
+  const gPos = groundGeo.attributes.position;
+  for (let i = 0; i < gPos.count; i++) {
+    const vx = gPos.getX(i), vz = gPos.getZ(i);
+    const distFromRoad = Math.abs(vx - getRoadCenterX(vz));
+    const farHills = distFromRoad > 35 ? (Math.sin(vx * 0.05 + vz * 0.03) * 3.5 + (distFromRoad - 35) * 0.08) : 0;
+    gPos.setY(i, getTerrainHeight(vx, vz) + farHills - 0.08);
   }
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geo.computeVertexNormals();
+  groundGeo.computeVertexNormals();
+  const groundMesh = new THREE.Mesh(groundGeo, new THREE.MeshStandardMaterial({ color: theme.ground, roughness: 0.9 }));
+  groundMesh.receiveShadow = true;
+  worldObjects.add(groundMesh);
 
-  const terrainMesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }));
-  terrainMesh.receiveShadow = true;
-  worldObjects.add(terrainMesh);
+  const roadHalfW = 5.4, curbW = 0.85, stepZ = 2.0;
+  const roadVerts = [], roadCols = [], roadIdx = [];
+  const cAsphalt = new THREE.Color(theme.road);
+  const cLine = new THREE.Color(0xfef08a);
+  const cCurbR = new THREE.Color(0xef4444);
+  const cCurbW = new THREE.Color(0xf8fafc);
 
-  // Ограждение вдоль всей трассы (столбики + деревянный брус) и детали природы (деревья, валуны, кусты)
-  for (let z = -8; z > -trackLength - 12; z -= 8) {
+  let row = 0;
+  for (let z = 12; z >= -trackLength - 20; z -= stepZ) {
     const cx = getRoadCenterX(z);
-    [-6.2, 6.2].forEach(side => {
-      const px = cx + side;
-      const py = getTerrainHeight(px, z);
-      meshPart(new THREE.CylinderGeometry(0.14, 0.16, 1.25, 8), 0x78350f, px, py + 0.6, z, worldObjects, 0.8);
-      const rail = meshPart(new THREE.BoxGeometry(0.14, 0.22, 8.2), 0xd97706, px, py + 0.95, z - 4, worldObjects, 0.7);
-      const nextCx = getRoadCenterX(z - 8) + side;
-      rail.rotation.y = Math.atan2(nextCx - px, -8);
-    });
+    const y = getTerrainHeight(cx, z) + 0.04;
+    const isAlt = Math.floor(Math.abs(z) / 4) % 2 === 0;
+    const curbCol = isAlt ? cCurbR : cCurbW;
 
-    // Деревья, валуны и кусты за ограждением
+    const xs = [cx - roadHalfW - curbW, cx - roadHalfW, cx - 0.18, cx + 0.18, cx + roadHalfW, cx + roadHalfW + curbW];
+    const cols = [curbCol, cAsphalt, isAlt ? cLine : cAsphalt, isAlt ? cLine : cAsphalt, cAsphalt, curbCol];
+
+    for (let k = 0; k < 6; k++) {
+      roadVerts.push(xs[k], y, z);
+      roadCols.push(cols[k].r, cols[k].g, cols[k].b);
+    }
+    if (row > 0) {
+      const prev = (row - 1) * 6, curr = row * 6;
+      for (let k = 0; k < 5; k++) {
+        roadIdx.push(prev + k, curr + k, prev + k + 1);
+        roadIdx.push(prev + k + 1, curr + k, curr + k + 1);
+      }
+    }
+    row++;
+  }
+
+  const roadGeo = new THREE.BufferGeometry();
+  roadGeo.setAttribute('position', new THREE.Float32BufferAttribute(roadVerts, 3));
+  roadGeo.setAttribute('color', new THREE.Float32BufferAttribute(roadCols, 3));
+  roadGeo.setIndex(roadIdx);
+  roadGeo.computeVertexNormals();
+
+  const roadMesh = new THREE.Mesh(roadGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 }));
+  roadMesh.receiveShadow = true;
+  worldObjects.add(roadMesh);
+  for (let z = -6; z > -trackLength - 12; z -= 8) {
+    const cx = getRoadCenterX(z), y = getTerrainHeight(cx, z);
+    [-6.4, 6.4].forEach(side => {
+      const px = cx + side;
+      meshPart(new THREE.CylinderGeometry(0.12, 0.14, 1.15, 8), 0x78350f, px, y + 0.58, z, worldObjects, 0.8);
+      const nextCx = getRoadCenterX(z - 8) + side, nextY = getTerrainHeight(nextCx, z - 8);
+      const dx = nextCx - px, dy = nextY - y, dz = -8;
+      const rail = meshPart(new THREE.BoxGeometry(0.12, 0.18, Math.hypot(dx, dy, dz)), 0xd97706, (px + nextCx) / 2, (y + nextY) / 2 + 0.88, z - 4, worldObjects, 0.7);
+      rail.rotation.y = Math.atan2(dx, dz);
+      rail.rotation.x = Math.atan2(dy, Math.hypot(dx, dz));
+    });
     if (Math.abs(z) % 16 < 8) {
-      [-10.5 - Math.random() * 14, 10.5 + Math.random() * 14].forEach(off => {
-        const tx = cx + off;
-        const ty = getTerrainHeight(tx, z);
+      [-12 - Math.random() * 18, 12 + Math.random() * 18].forEach(off => {
+        const tx = cx + off, ty = getTerrainHeight(tx, z);
         meshPart(new THREE.CylinderGeometry(0.28, 0.4, 2.3, 10), 0x78350f, tx, ty + 1.15, z, worldObjects, 0.9);
         meshPart(new THREE.ConeGeometry(1.7, 2.9, 12), theme.tree, tx, ty + 3.2, z, worldObjects, 0.8);
         meshPart(new THREE.ConeGeometry(1.15, 2.3, 12), theme.tree, tx, ty + 4.9, z, worldObjects, 0.8);
       });
-    } else {
-      const bx = cx + (Math.random() < 0.5 ? -8.5 : 8.5);
-      const by = getTerrainHeight(bx, z);
-      const rock = meshPart(new THREE.DodecahedronGeometry(0.75, 1), 0x64748b, bx, by + 0.45, z, worldObjects, 0.9);
-      rock.scale.set(1.3, 0.8, 1.1);
     }
   }
 
-  // Трамплины, звёзды, канистры и подарки с костюмами
-  for (let z = -30; z > -trackLength + 20; z -= 22) {
-    const cx = getRoadCenterX(z);
-    const rx = cx + (Math.random() - 0.5) * 4.8;
-    const ry = getTerrainHeight(rx, z);
-
-    if (Math.abs(z) % 44 < 22) {
+  for (let z = -30; z > -trackLength + 20; z -= 24) {
+    const cx = getRoadCenterX(z), rx = cx + (Math.random() - 0.5) * 6.5, ry = getTerrainHeight(rx, z) + 0.04;
+    if (Math.abs(z) % 48 < 24) {
       const ramp = meshPart(new THREE.BoxGeometry(3.6, 0.55, 4.4), 0xf59e0b, rx, ry + 0.25, z, worldObjects, 0.4);
-      ramp.rotation.x = 0.25;
-      rampList.push({ x: rx, z: z });
-      const st = meshPart(new THREE.OctahedronGeometry(0.65, 0), 0xfacc15, rx, ry + 2.5, z - 3.2, worldObjects, 0.2);
-      starsList.push(st);
-    } else {
-      const st = meshPart(new THREE.OctahedronGeometry(0.65, 0), 0xfacc15, rx, ry + 1.05, z, worldObjects, 0.2);
-      starsList.push(st);
+      ramp.rotation.x = 0.25; rampList.push({ x: rx, z: z });
     }
-
-    if (Math.abs(z) % 88 < 22) {
-      const gx = getRoadCenterX(z - 11) + (Math.random() - 0.5) * 4.2;
-      const gy = getTerrainHeight(gx, z - 11);
-      const gift = meshPart(new THREE.BoxGeometry(1.05, 0.95, 1.05), 0xec4899, gx, gy + 0.65, z - 11, worldObjects, 0.3);
-      meshPart(new THREE.BoxGeometry(1.1, 0.2, 0.25), 0xfacc15, 0, 0.52, 0, gift, 0.2);
+    // Каждые ~72 метра ставим подарочную коробку с ускоряющим костюмом
+    if (Math.abs(z) % 72 < 24) {
+      const gx = getRoadCenterX(z - 12) + (Math.random() - 0.5) * 5.5, gy = getTerrainHeight(gx, z - 12) + 0.04;
+      const gift = meshPart(new THREE.BoxGeometry(1.15, 1.05, 1.15), 0xec4899, gx, gy + 0.68, z - 12, worldObjects, 0.3);
+      meshPart(new THREE.BoxGeometry(1.2, 0.22, 0.28), 0xfacc15, 0, 0.55, 0, gift, 0.2);
       costumeGifts.push(gift);
-    } else if (Math.abs(z) % 66 < 22) {
-      const fx = getRoadCenterX(z - 10) + (Math.random() - 0.5) * 4.6;
-      const fy = getTerrainHeight(fx, z - 10);
-      const can = meshPart(new THREE.CylinderGeometry(0.45, 0.45, 1.05, 12), 0xef4444, fx, fy + 0.65, z - 10, worldObjects, 0.35);
-      meshPart(new THREE.CylinderGeometry(0.18, 0.18, 0.25, 8), 0xfacc15, 0, 0.62, 0, can, 0.3);
-      fuelList.push(can);
     }
   }
 
-  checkpoints = [];
   for (let cz = -320; cz > -trackLength + 150; cz -= 320) {
-    const ccx = getRoadCenterX(cz);
-    const ccy = getTerrainHeight(ccx, cz);
-    meshPart(new THREE.CylinderGeometry(0.25, 0.25, 4.8, 10), 0x38bdf8, ccx - 5.4, ccy + 2.4, cz, worldObjects);
-    meshPart(new THREE.CylinderGeometry(0.25, 0.25, 4.8, 10), 0x38bdf8, ccx + 5.4, ccy + 2.4, cz, worldObjects);
-    meshPart(new THREE.BoxGeometry(11.2, 0.65, 0.4), 0x0284c7, ccx, ccy + 4.6, cz, worldObjects);
+    const ccx = getRoadCenterX(cz), ccy = getTerrainHeight(ccx, cz) + 0.04;
+    meshPart(new THREE.CylinderGeometry(0.25, 0.25, 4.8, 10), 0x38bdf8, ccx - 5.8, ccy + 2.4, cz, worldObjects);
+    meshPart(new THREE.CylinderGeometry(0.25, 0.25, 4.8, 10), 0x38bdf8, ccx + 5.8, ccy + 2.4, cz, worldObjects);
+    meshPart(new THREE.BoxGeometry(12.0, 0.65, 0.4), 0x0284c7, ccx, ccy + 4.6, cz, worldObjects);
     checkpoints.push({ z: cz, passed: false });
   }
 
-  // Дедушка у старта провожает Мишу!
   const grandpaStart = buildDetailedPerson({ scale: 1.05, shirt: 0x0284c7, pants: 0x1e293b, hair: 0xe2e8f0, beard: 0xf1f5f9 });
-  grandpaStart.position.set(-4.5, 0, -4);
-  grandpaStart.rotation.y = -0.5;
-  worldObjects.add(grandpaStart);
+  grandpaStart.position.set(-5.2, 0.04, -3); grandpaStart.rotation.y = -0.6; worldObjects.add(grandpaStart);
 
-  // Финишная арка на изгибе трассы с детализированным Папой и собакой Милой
-  const fz = -trackLength;
-  const fcx = getRoadCenterX(fz);
-  const fy = getTerrainHeight(fcx, fz);
-  meshPart(new THREE.CylinderGeometry(0.35, 0.35, 5.8, 12), 0xffffff, fcx - 5.8, fy + 2.9, fz, worldObjects);
-  meshPart(new THREE.CylinderGeometry(0.35, 0.35, 5.8, 12), 0xffffff, fcx + 5.8, fy + 2.9, fz, worldObjects);
-  meshPart(new THREE.BoxGeometry(12.4, 1.15, 0.7), 0xef4444, fcx, fy + 5.4, fz, worldObjects);
-  meshPart(new THREE.BoxGeometry(11.8, 0.48, 0.75), 0xfacc15, fcx, fy + 5.4, fz, worldObjects);
+  const fz = -trackLength, fcx = getRoadCenterX(fz), fy = getTerrainHeight(fcx, fz) + 0.04;
+  meshPart(new THREE.CylinderGeometry(0.35, 0.35, 5.8, 12), 0xffffff, fcx - 6.0, fy + 2.9, fz, worldObjects);
+  meshPart(new THREE.CylinderGeometry(0.35, 0.35, 5.8, 12), 0xffffff, fcx + 6.0, fy + 2.9, fz, worldObjects);
+  meshPart(new THREE.BoxGeometry(12.8, 1.15, 0.7), 0xef4444, fcx, fy + 5.4, fz, worldObjects);
+  meshPart(new THREE.BoxGeometry(12.2, 0.48, 0.75), 0xfacc15, fcx, fy + 5.4, fz, worldObjects);
 
-  // Детализированный Папа с флагом у финиша
   const papaFinish = buildDetailedPerson({ scale: 1.08, shirt: 0x0d9488, pants: 0x0f172a, hair: 0x0f172a, beard: 0x0f172a });
-  papaFinish.position.set(fcx - 4.3, fy, fz + 1.5);
-  worldObjects.add(papaFinish);
-  meshPart(new THREE.CylinderGeometry(0.04, 0.04, 1.8, 8), 0xffffff, fcx - 3.85, fy + 1.4, fz + 1.3, worldObjects);
-  meshPart(new THREE.BoxGeometry(0.75, 0.5, 0.05), 0xfacc15, fcx - 3.45, fy + 2.05, fz + 1.3, worldObjects);
+  papaFinish.position.set(fcx - 8.2, getTerrainHeight(fcx - 8.2, fz + 1.5), fz + 1.5); worldObjects.add(papaFinish);
+  meshPart(new THREE.CylinderGeometry(0.04, 0.04, 1.8, 8), 0xffffff, fcx - 7.75, getTerrainHeight(fcx - 8.2, fz + 1.5) + 1.4, fz + 1.3, worldObjects);
+  meshPart(new THREE.BoxGeometry(0.75, 0.5, 0.05), 0xfacc15, fcx - 7.35, getTerrainHeight(fcx - 8.2, fz + 1.5) + 2.05, fz + 1.3, worldObjects);
 
-  // Детализированная собака Мила (белая с рыжими ушами, лапами и хвостом)
-  const milaG = new THREE.Group();
-  milaG.position.set(fcx + 4.2, fy, fz + 1.5);
-  const mBody = meshPart(new THREE.CylinderGeometry(0.26, 0.28, 0.85, 12), 0xffffff, 0, 0.45, 0, milaG);
-  mBody.rotation.x = Math.PI / 2;
-  const mHead = meshPart(new THREE.SphereGeometry(0.28, 14, 14), 0xffffff, 0, 0.72, 0.48, milaG);
-  meshPart(new THREE.SphereGeometry(0.08, 8, 8), 0x0f172a, 0, 0.70, 0.74, milaG); // нос
-  [-0.24, 0.24].forEach(ex => {
-    const ear = meshPart(new THREE.SphereGeometry(0.13, 10, 10), 0xea580c, ex, 0.65, 0.44, milaG);
-    ear.scale.set(0.6, 1.6, 0.8);
-  });
-  [[-0.16, 0.28], [0.16, 0.28], [-0.16, -0.28], [0.16, -0.28]].forEach(([lx, lz]) => {
-    meshPart(new THREE.CylinderGeometry(0.07, 0.06, 0.4, 8), 0xffffff, lx, 0.2, lz, milaG);
-  });
+  const milaG = new THREE.Group(); milaG.position.set(fcx + 8.2, getTerrainHeight(fcx + 8.2, fz + 1.5), fz + 1.5);
+  const mBody = meshPart(new THREE.SphereGeometry(0.45, 12, 12), 0xffffff, 0, 0.45, 0, milaG); mBody.scale.set(0.8, 0.75, 1.4);
+  meshPart(new THREE.SphereGeometry(0.28, 14, 14), 0xffffff, 0, 0.72, 0.48, milaG);
+  meshPart(new THREE.SphereGeometry(0.08, 8, 8), 0x0f172a, 0, 0.70, 0.74, milaG);
+  [-0.24, 0.24].forEach(ex => { const ear = meshPart(new THREE.SphereGeometry(0.13, 10, 10), 0xea580c, ex, 0.65, 0.44, milaG); ear.scale.set(0.6, 1.6, 0.8); });
+  [[-0.16, 0.28], [0.16, 0.28], [-0.16, -0.28], [0.16, -0.28]].forEach(([lx, lz]) => { meshPart(new THREE.CylinderGeometry(0.07, 0.06, 0.4, 8), 0xffffff, lx, 0.2, lz, milaG); });
   worldObjects.add(milaG);
 }
 const ctrl = { left: false, right: false, gas: false, brake: false };
@@ -681,9 +720,9 @@ function enableGyroscope() {
 
     gyroActive = true;
     document.getElementById('tilt-t').textContent = 'Наклон 📱';
-    // Мёртвая зона 4 градуса, полный поворот при наклоне на 26 градусов
-    if (Math.abs(rawAngle) < 4) tiltSteer = 0;
-    else tiltSteer = Math.max(-1, Math.min(1, -rawAngle / 26));
+    // Мёртвая зона 1.5 градуса, полный поворот уже при лёгком наклоне на 11 градусов
+    if (Math.abs(rawAngle) < 1.5) tiltSteer = 0;
+    else tiltSteer = Math.max(-1, Math.min(1, -rawAngle / 11));
   }
 
   if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
@@ -705,16 +744,35 @@ function bindTouchBtn(id, key) {
   el.addEventListener('mouseup', off);
   el.addEventListener('mouseleave', off);
 }
+let autoDrive = true;
+function setAutoDrive(state) {
+  autoDrive = state;
+  const b = document.getElementById('btn-drive');
+  if (!b) return;
+  if (autoDrive) {
+    b.textContent = 'СТОП 🛑';
+    b.style.background = 'rgba(220, 38, 38, 0.85)';
+  } else {
+    b.textContent = 'ЕХАТЬ ▶';
+    b.style.background = 'rgba(22, 163, 74, 0.90)';
+  }
+}
+function toggleAutoDrive(e) {
+  if (e) e.preventDefault();
+  setAutoDrive(!autoDrive);
+}
+
 bindTouchBtn('btn-left', 'left');
 bindTouchBtn('btn-right', 'right');
-bindTouchBtn('btn-gas', 'gas');
-bindTouchBtn('btn-brake', 'brake');
+const driveEl = document.getElementById('btn-drive');
+driveEl.addEventListener('touchstart', toggleAutoDrive, { passive: false });
+driveEl.addEventListener('mousedown', toggleAutoDrive);
 
 window.addEventListener('keydown', e => {
   if (e.code === 'ArrowLeft' || e.code === 'KeyA') ctrl.left = true;
   if (e.code === 'ArrowRight' || e.code === 'KeyD') ctrl.right = true;
-  if (e.code === 'ArrowUp' || e.code === 'KeyW') ctrl.gas = true;
-  if (e.code === 'ArrowDown' || e.code === 'KeyS') ctrl.brake = true;
+  if (e.code === 'ArrowUp' || e.code === 'KeyW') setAutoDrive(true);
+  if (e.code === 'ArrowDown' || e.code === 'KeyS') setAutoDrive(false);
   if (e.code === 'Space' && (gameState === 'win' || gameState === 'lose')) onModalAction();
 });
 window.addEventListener('keyup', e => {
@@ -739,19 +797,21 @@ function initTrack(lvl) {
   qYaw = 0; qPitch = 0; qRoll = 0; onGround = true;
   quadGroup.position.copy(qPos);
   quadGroup.rotation.set(0, 0, 0);
-  fuel = 100; starsCollected = 0; costumeBoostTimer = 0;
+  fuel = 100; if (gameState !== 'win') starsCollected = 0; costumeBoostTimer = 0; setAutoDrive(true);
   raceTimeLeft = 115; playerPlace = 1;
   stopRaceMusic();
+  stopRaceMusic();
   gameState = 'countdown';
+  setAutoDrive(true);
 
   // Все 3 соперника встают в одну ровную линию (z = 0) рядом с Мишей
   bots.forEach(b => scene.remove(b.mesh));
   bots = [];
-  const diffMult = difficultyMode === 'easy' ? 0.84 : (difficultyMode === 'pro' ? 1.12 : 1.0);
+  const diffMult = difficultyMode === 'easy' ? 0.86 : (difficultyMode === 'pro' ? 1.08 : 0.97);
   const botConfigs = [
-    { name: 'Макс',  lane: 1.2,  zOff: 0, baseSpd: (0.74 + Math.min(4, lvl - 1) * 0.042) * diffMult, col: 0xeab308, hCol: 0xfacc15 },
-    { name: 'Артём', lane: -3.4, zOff: 0, baseSpd: (0.69 + Math.min(4, lvl - 1) * 0.040) * diffMult, col: 0x9333ea, hCol: 0xc084fc },
-    { name: 'Даня',  lane: 3.4,  zOff: 0, baseSpd: (0.64 + Math.min(4, lvl - 1) * 0.038) * diffMult, col: 0x0d9488, hCol: 0x2dd4bf }
+    { name: 'Макс',  lane: 1.2,  zOff: 0, baseSpd: (0.63 + Math.min(4, lvl - 1) * 0.032) * diffMult, col: 0xeab308, hCol: 0xfacc15 },
+    { name: 'Артём', lane: -3.4, zOff: 0, baseSpd: (0.59 + Math.min(4, lvl - 1) * 0.030) * diffMult, col: 0x9333ea, hCol: 0xc084fc },
+    { name: 'Даня',  lane: 3.4,  zOff: 0, baseSpd: (0.55 + Math.min(4, lvl - 1) * 0.028) * diffMult, col: 0x0d9488, hCol: 0x2dd4bf }
   ];
   botConfigs.forEach(cfg => {
     const m = createBotQuad(cfg.col, cfg.hCol);
@@ -791,6 +851,8 @@ function startCountdown() {
       boxEl.textContent = 'СТАРТ!';
       playTone(660, 0.35, 'triangle');
       gameState = 'play';
+      setAutoDrive(true);
+      startRaceMusic();
       startRaceMusic();
     } else {
       clearInterval(cdTimerId);
@@ -865,8 +927,8 @@ function updatePhysics() {
   if (ctrl.left) steerInput = 1;
   if (ctrl.right) steerInput = -1;
 
-  if (Math.abs(steerInput) > 0.03 && speed > 0.02) {
-    qYaw += steerInput * 0.044;
+  if (Math.abs(steerInput) > 0.02 && speed > 0.01) {
+    qYaw += steerInput * 0.058;
   }
 
   // Надёжное удержание строго внутри ограждения трассы (±5.3м от осевой) с выравниванием курса
@@ -891,15 +953,15 @@ function updatePhysics() {
   // Повышенная скорость и разгон
   const fwdX = -Math.sin(qYaw), fwdZ = -Math.cos(qYaw);
   const accel = 0.024 + (costumeBoostTimer > 0 ? 0.009 : 0);
-  if (ctrl.gas && fuel > 0) {
+  if (autoDrive && fuel > 0) {
     qVel.x += fwdX * accel;
     qVel.z += fwdZ * accel;
-    fuel = Math.max(0, fuel - 0.042);
-    if (tick % 12 === 0) playTone(105 + speed * 155, 0.08, 'sawtooth');
-  }
-  if (ctrl.brake) {
-    qVel.x -= fwdX * 0.016;
-    qVel.z -= fwdZ * 0.016;
+    // Бесконечное топливо
+    updateEngineSound(speed, true);
+  } else if (!autoDrive) {
+    // Плавное, но уверенное торможение до полной остановки при нажатии «СТОП»
+    qVel.x *= 0.86;
+    qVel.z *= 0.86; updateEngineSound(speed, true);
   }
 
   qVel.x *= 0.968;
@@ -923,7 +985,7 @@ function updatePhysics() {
     }
   });
 
-  const groundY = getTerrainHeight(qPos.x, qPos.z);
+  const groundY = getTerrainHeight(qPos.x, qPos.z) + 0.04;
   qVel.y -= 0.014;
   qPos.y += qVel.y;
   if (qPos.y <= groundY) { qPos.y = groundY; qVel.y = 0; onGround = true; }
@@ -1010,7 +1072,7 @@ function updatePhysics() {
     }
 
     const targetSpd = Math.max(0.35, b.baseSpd + wave + rubberAdj);
-    b.curSpd += (targetSpd - b.curSpd) * 0.032;
+    b.curSpd += (targetSpd - b.curSpd) * 0.016;
 
     const bz = b.mesh.position.z - b.curSpd;
     const targetX = getRoadCenterX(bz) + b.lane + Math.sin(bz * 0.03 + idx) * 0.8;
@@ -1021,7 +1083,7 @@ function updatePhysics() {
       if (Math.abs(bx - r.x) < 2.2 && Math.abs(bz - r.z) < 2.2 && b.onGround) { b.vy = 0.30; b.onGround = false; }
     });
 
-    const gY = getTerrainHeight(bx, bz);
+    const gY = getTerrainHeight(bx, bz) + 0.04;
     b.vy -= 0.014;
     let by = b.mesh.position.y + b.vy;
     if (by <= gY) { by = gY; b.vy = 0; b.onGround = true; }
@@ -1037,8 +1099,10 @@ function updatePhysics() {
     const distToPlayer = Math.hypot(qPos.x - bx, qPos.z - bz);
     if (distToPlayer < 1.85) {
       const pushX = (qPos.x - bx) || 0.5;
-      qPos.x += Math.sign(pushX) * 0.25;
-      qVel.z *= 0.92;
+      qPos.x += Math.sign(pushX) * 0.22;
+      b.mesh.position.x -= Math.sign(pushX) * 0.28;
+      qVel.z *= 0.88;
+      b.curSpd *= 0.62; // Бот при столкновении тоже теряет скорость!
       if (tick % 10 === 0) playTone(160, 0.08, 'square');
     }
 
@@ -1073,7 +1137,12 @@ function updatePhysics() {
     const medals = ['🥇 1-е место! Чемпион!', '🥈 2-е место! Отличная гонка!', '🥉 3-е место! Подиум!', '🏁 4-е место! Финиш!'];
     document.getElementById('m-title').textContent = `${medals[playerPlace - 1]} ${'★'.repeat(Math.max(1, 4 - playerPlace))}`;
     document.getElementById('m-title').style.color = playerPlace === 1 ? '#facc15' : '#38bdf8';
-    document.getElementById('m-sub').textContent = `Трасса ${trackLvl} пройдена! Собрано звёзд: ${starsCollected} • Осталось времени: ${Math.ceil(raceTimeLeft)} сек`;
+    const placePts = [500, 300, 150, 50][playerPlace - 1] || 50;
+    const timePts = Math.max(0, Math.ceil(raceTimeLeft)) * 15;
+    const totalRacePts = placePts + timePts;
+    starsCollected += totalRacePts;
+    document.getElementById('str-t').textContent = starsCollected;
+    document.getElementById('m-sub').textContent = `Очки: +${totalRacePts} (${placePts} за ${playerPlace}-е место + ${timePts} за скорость, остаток ${Math.ceil(raceTimeLeft)} сек)`;
     document.getElementById('m-btn').textContent = 'Следующая трасса ▶';
     document.getElementById('modal').style.display = 'flex';
   }
