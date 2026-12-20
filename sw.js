@@ -1,4 +1,4 @@
-const CACHE_NAME = 'misha-quad3d-v2026';
+const CACHE_NAME = 'misha-quad3d-v2026-2';
 self.addEventListener('install', function(e) {
   self.skipWaiting();
 });

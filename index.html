@@ -1281,8 +1281,15 @@ function enableGyroscope() {
     const el = document.getElementById('tilt-t');
     if (el) el.textContent = gyroInvert > 0 ? 'Наклон 📱' : 'Наклон 🔄';
 
-    if (Math.abs(raw) < 2.0) tiltSteer = 0;
-    else tiltSteer = Math.max(-1, Math.min(1, (-raw / 14) * gyroInvert));
+    const deadDeg = 4.2;
+    if (Math.abs(raw) < deadDeg) {
+      tiltSteer = 0;
+    } else {
+      const sign = raw > 0 ? 1 : -1;
+      const norm = Math.min(1, (Math.abs(raw) - deadDeg) / 25.0);
+      const curved = Math.pow(norm, 1.25);
+      tiltSteer = Math.max(-1, Math.min(1, -sign * curved * gyroInvert));
+    }
   }
 
   function onMotion(e) {
@@ -1292,10 +1299,14 @@ function enableGyroscope() {
     if (!acc || (acc.x === null && acc.y === null)) return;
     const isLand = window.innerWidth >= window.innerHeight;
     const gVal = isLand ? (acc.y || 0) : (acc.x || 0);
-    if (Math.abs(gVal) > 0.35) {
+    const deadAcc = 0.85;
+    if (Math.abs(gVal) > deadAcc) {
       const el = document.getElementById('tilt-t');
       if (el) el.textContent = 'Аксел. 📱';
-      tiltSteer = Math.max(-1, Math.min(1, (-gVal / 3.2) * gyroInvert));
+      const sign = gVal > 0 ? 1 : -1;
+      const norm = Math.min(1, (Math.abs(gVal) - deadAcc) / 5.5);
+      const curved = Math.pow(norm, 1.25);
+      tiltSteer = Math.max(-1, Math.min(1, -sign * curved * gyroInvert));
     } else {
       tiltSteer = 0;
     }
