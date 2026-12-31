@@ -3,7 +3,7 @@
   const IS_LAN = (location.port === "8096");
   let netMode = IS_LAN ? "lan" : "solo";
   let remotePlayers = {};
-  let mqttClient = null, roomTopic = "", isHost = false, lobbyTimer = null, helloIv = null, started = false;
+  let clients = [], roomTopic = "", isHost = false, lobbyTimer = null, helloIv = null, started = false;
 
   function injectUI() {
     const startBtn = document.querySelector('button[onclick*="startQuadGame"]');
@@ -36,13 +36,18 @@
   function cancelMatchmaking() {
     if (lobbyTimer) clearInterval(lobbyTimer);
     if (helloIv) clearInterval(helloIv);
-    if (mqttClient) { try { mqttClient.end(true); } catch (e) {} mqttClient = null; }
-    netMode = "solo"; started = false; remotePlayers = {};
+    clients.forEach(c => { try { c.end(true); } catch (e) {} });
+    clients = []; netMode = "solo"; started = false; remotePlayers = {};
     const btn = document.getElementById("mp-online-btn");
     const cBtn = document.getElementById("mp-cancel-btn");
     if (btn) btn.disabled = false;
     if (cBtn) cBtn.style.display = "none";
     setStatus("");
+  }
+
+  function pubAll(topic, obj) {
+    const str = JSON.stringify(obj);
+    clients.forEach(c => { if (c && c.connected) c.publish(topic, str); });
   }
 
   function startLanLoop() {
@@ -86,66 +91,34 @@
     if (btn) btn.disabled = true;
     if (cBtn) cBtn.style.display = "inline-block";
     netMode = "online"; started = false; remotePlayers = {};
-    setStatus("⏳ Подключаемся к серверу поиска игроков...");
+    setStatus("⏳ Подключаемся к серверам поиска игроков...");
 
     loadMqtt(() => {
       const BROKERS = [
         "wss://broker." + "hivemq.com" + ":8884/mqtt",
-        "wss://test.mosquitto.org" + ":8081/mqtt",
-        "wss://broker.emqx.io" + ":8084/mqtt"
+        "wss://test." + "mosquitto.org" + ":8081/mqtt",
+        "wss://broker." + "emqx.io" + ":8084/mqtt"
       ];
-      let bIdx = 0;
+      const lobbyTopic = "misha_quad3d/global_lobby_v4";
+      const peers = new Map();
+      peers.set(MY_ID, Date.now());
+      let countdown = null, connectedAny = false;
 
-      function tryBroker() {
-        if (netMode !== "online" || started) return;
-        if (bIdx >= BROKERS.length) {
-          setStatus("⚠️ Не удалось подключиться ни к одному серверу. Проверьте интернет.");
-          return;
-        }
-        const url = BROKERS[bIdx++];
-        setStatus(`⏳ Подключение к серверу (${bIdx}/${BROKERS.length})...`);
-        if (mqttClient) { try { mqttClient.end(true); } catch (e) {} }
-        mqttClient = window.mqtt.connect(url, { clientId: "misha_" + MY_ID, connectTimeout: 3500, reconnectPeriod: 0 });
+      BROKERS.forEach((url, idx) => {
+        const c = window.mqtt.connect(url, { clientId: "misha_" + MY_ID + "_" + idx, connectTimeout: 8000 });
+        clients.push(c);
 
-        const guard = setTimeout(() => {
-          if (!mqttClient || !mqttClient.connected) tryBroker();
-        }, 3800);
-
-        mqttClient.on("error", () => { clearTimeout(guard); tryBroker(); });
-
-        mqttClient.on("connect", () => {
-          clearTimeout(guard);
-        const lobbyTopic = "misha_quad3d/global_lobby_v3";
-        mqttClient.subscribe(lobbyTopic);
-
-        const peers = new Map();
-        peers.set(MY_ID, Date.now());
-        let countdown = null;
-        setStatus("🟢 В очереди (1/4). Ждём соперников...");
-
-        const sendHello = () => {
-          if (mqttClient && mqttClient.connected && !started) {
-            mqttClient.publish(lobbyTopic, JSON.stringify({ type: "hello", id: MY_ID }));
+        c.on("connect", () => {
+          c.subscribe(lobbyTopic);
+          if (roomTopic) c.subscribe(roomTopic);
+          if (!connectedAny) {
+            connectedAny = true;
+            setStatus("🟢 В очереди (1/4). Ждём соперников...");
           }
-        };
-        sendHello();
-        helloIv = setInterval(sendHello, 1000);
+          c.publish(lobbyTopic, JSON.stringify({ type: "hello", id: MY_ID }));
+        });
 
-        // Чистим тех, кто закрыл вкладку во время ожидания
-        const cleanIv = setInterval(() => {
-          if (started) { clearInterval(cleanIv); return; }
-          const now = Date.now();
-          let changed = false;
-          peers.forEach((ts, id) => {
-            if (id !== MY_ID && now - ts > 5500) { peers.delete(id); changed = true; }
-          });
-          if (changed && peers.size < 2 && countdown !== null) {
-            clearInterval(lobbyTimer); lobbyTimer = null; countdown = null;
-            setStatus("🟢 Соперник вышел (1/4). Ждём нового игрока...");
-          }
-        }, 1000);
-
-        mqttClient.on("message", (topic, raw) => {
+        c.on("message", (topic, raw) => {
           let msg;
           try { msg = JSON.parse(raw.toString()); } catch (e) { return; }
           if (!msg || msg.id === MY_ID) return;
@@ -156,7 +129,6 @@
               const sorted = Array.from(peers.keys()).sort();
               isHost = (sorted[0] === MY_ID);
 
-              // Запускаем отсчёт ТОЛЬКО когда живых игроков >= 2
               if (peers.size >= 2 && countdown === null) {
                 countdown = 5;
                 lobbyTimer = setInterval(() => {
@@ -165,7 +137,7 @@
                     clearInterval(lobbyTimer);
                     if (isHost) {
                       const rId = "misha_quad3d/race_" + sorted.join("_");
-                      mqttClient.publish(lobbyTopic, JSON.stringify({ type: "go", id: MY_ID, room: rId, players: sorted }));
+                      pubAll(lobbyTopic, { type: "go", id: MY_ID, room: rId, players: sorted });
                       enterRaceRoom(rId, sorted);
                     }
                   } else {
@@ -176,7 +148,7 @@
               if (peers.size >= 4 && isHost) {
                 clearInterval(lobbyTimer);
                 const rId = "misha_quad3d/race_" + sorted.join("_");
-                mqttClient.publish(lobbyTopic, JSON.stringify({ type: "go", id: MY_ID, room: rId, players: sorted }));
+                pubAll(lobbyTopic, { type: "go", id: MY_ID, room: rId, players: sorted });
                 enterRaceRoom(rId, sorted);
               } else if (countdown !== null) {
                 setStatus(`🟢 Игроков: ${peers.size}/4! Старт через ${countdown}с...`);
@@ -190,8 +162,23 @@
           }
         });
       });
-      }
-      tryBroker();
+
+      helloIv = setInterval(() => {
+        if (!started) pubAll(lobbyTopic, { type: "hello", id: MY_ID });
+      }, 1000);
+
+      const cleanIv = setInterval(() => {
+        if (started) { clearInterval(cleanIv); return; }
+        const now = Date.now();
+        let changed = false;
+        peers.forEach((ts, id) => {
+          if (id !== MY_ID && now - ts > 6000) { peers.delete(id); changed = true; }
+        });
+        if (changed && peers.size < 2 && countdown !== null) {
+          clearInterval(lobbyTimer); lobbyTimer = null; countdown = null;
+          setStatus("🟢 Соперник вышел (1/4). Ждём нового игрока...");
+        }
+      }, 1000);
     });
   }
 
@@ -201,7 +188,7 @@
     if (lobbyTimer) clearInterval(lobbyTimer);
     if (helloIv) clearInterval(helloIv);
     roomTopic = rId;
-    mqttClient.subscribe(roomTopic);
+    clients.forEach(c => { if (c && c.connected) c.subscribe(roomTopic); });
     const cBtn = document.getElementById("mp-cancel-btn");
     if (cBtn) cBtn.style.display = "none";
     setStatus(`🏁 Гонка на ${playersList.length} игроков! Поехали!`);
@@ -209,15 +196,15 @@
   }
 
   setInterval(() => {
-    if (netMode === "online" && started && mqttClient && mqttClient.connected && typeof quadGroup !== "undefined" && typeof gameState !== "undefined" && gameState === "play") {
-      mqttClient.publish(roomTopic, JSON.stringify({
+    if (netMode === "online" && started && typeof quadGroup !== "undefined" && typeof gameState !== "undefined" && gameState === "play") {
+      pubAll(roomTopic, {
         type: "pos",
         id: MY_ID,
         x: +quadGroup.position.x.toFixed(2),
         y: +quadGroup.position.y.toFixed(2),
         z: +quadGroup.position.z.toFixed(2),
         ry: +quadGroup.rotation.y.toFixed(3)
-      }));
+      });
     }
   }, 50);
 
@@ -225,13 +212,12 @@
     requestAnimationFrame(syncRemoteRivals);
     if (typeof bots === "undefined" || !bots.length || typeof gameState === "undefined" || gameState !== "play") return;
     const now = Date.now();
-    const ids = Object.keys(remotePlayers).filter(id => !remotePlayers[id].lastSeen || (now - remotePlayers[id].lastSeen < 4000));
+    const ids = Object.keys(remotePlayers).filter(id => !remotePlayers[id].lastSeen || (now - remotePlayers[id].lastSeen < 4500));
 
     for (let i = 0; i < bots.length; i++) {
       const bm = bots[i].mesh;
       if (!bm) continue;
       if (i < ids.length) {
-        // Живой игрок управляет этим квадроциклом
         const rp = remotePlayers[ids[i]];
         bm.visible = true;
         bm.position.x += (rp.x - bm.position.x) * 0.35;
@@ -240,7 +226,6 @@
         bm.rotation.y = rp.ry;
         bots[i].curSpd = 0;
       } else if (netMode === "online" || (netMode === "lan" && ids.length > 0)) {
-        // В сетевой игре лишних ботов убираем с трассы (уводим за горизонт и скрываем)
         bm.visible = false;
         bm.position.z = 9999;
         bots[i].curSpd = 0;
