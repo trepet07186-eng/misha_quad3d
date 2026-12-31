@@ -89,10 +89,32 @@
     setStatus("⏳ Подключаемся к серверу поиска игроков...");
 
     loadMqtt(() => {
-      const url = "wss://test.mosquitto.org" + ":8081";
-      mqttClient = window.mqtt.connect(url, { clientId: "misha_" + MY_ID, connectTimeout: 6000 });
+      const BROKERS = [
+        "wss://https://hivemq.com" + ":8884/mqtt",
+        "wss://test.mosquitto.org" + ":8081/mqtt",
+        "wss://broker.emqx.io" + ":8084/mqtt"
+      ];
+      let bIdx = 0;
 
-      mqttClient.on("connect", () => {
+      function tryBroker() {
+        if (netMode !== "online" || started) return;
+        if (bIdx >= BROKERS.length) {
+          setStatus("⚠️ Не удалось подключиться ни к одному серверу. Проверьте интернет.");
+          return;
+        }
+        const url = BROKERS[bIdx++];
+        setStatus(`⏳ Подключение к серверу (${bIdx}/${BROKERS.length})...`);
+        if (mqttClient) { try { mqttClient.end(true); } catch (e) {} }
+        mqttClient = window.mqtt.connect(url, { clientId: "misha_" + MY_ID, connectTimeout: 3500, reconnectPeriod: 0 });
+
+        const guard = setTimeout(() => {
+          if (!mqttClient || !mqttClient.connected) tryBroker();
+        }, 3800);
+
+        mqttClient.on("error", () => { clearTimeout(guard); tryBroker(); });
+
+        mqttClient.on("connect", () => {
+          clearTimeout(guard);
         const lobbyTopic = "misha_quad3d/global_lobby_v3";
         mqttClient.subscribe(lobbyTopic);
 
@@ -168,6 +190,8 @@
           }
         });
       });
+      }
+      tryBroker();
     });
   }
 
