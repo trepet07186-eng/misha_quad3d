@@ -1,9 +1,9 @@
 (function() {
-  const MY_ID = "p_" + Math.random().toString(36).slice(2, 8);
+  const MY_ID = "p_" + Math.random().toString(36).slice(2, 7);
   const IS_LAN = (location.port === "8096");
   let netMode = IS_LAN ? "lan" : "solo";
   let remotePlayers = {};
-  let clients = [], roomTopic = "", isHost = false, lobbyTimer = null, helloIv = null, started = false;
+  let wsList = [], roomSubj = "misha_quad3d.lobby_v6", isHost = false, lobbyTimer = null, helloIv = null, started = false;
 
   function injectUI() {
     const startBtn = document.querySelector('button[onclick*="startQuadGame"]');
@@ -36,18 +36,13 @@
   function cancelMatchmaking() {
     if (lobbyTimer) clearInterval(lobbyTimer);
     if (helloIv) clearInterval(helloIv);
-    clients.forEach(c => { try { c.end(true); } catch (e) {} });
-    clients = []; netMode = "solo"; started = false; remotePlayers = {};
+    wsList.forEach(w => { try { w.close(); } catch (e) {} });
+    wsList = []; netMode = "solo"; started = false; remotePlayers = {};
     const btn = document.getElementById("mp-online-btn");
     const cBtn = document.getElementById("mp-cancel-btn");
     if (btn) btn.disabled = false;
     if (cBtn) cBtn.style.display = "none";
     setStatus("");
-  }
-
-  function pubAll(topic, obj) {
-    const str = JSON.stringify(obj);
-    clients.forEach(c => { if (c && c.connected) c.publish(topic, str); });
   }
 
   function startLanLoop() {
@@ -73,16 +68,52 @@
       }).catch(() => {});
     }, 50);
   }
-  function loadMqtt(cb) {
-    if (window.mqtt) return cb();
-    const s = document.createElement("script");
-    s.src = "https://cdn." + "jsdelivr.net" + "/npm/mqtt@5.10.1/" + "dist/mqtt.min.js";
-    s.onload = cb;
-    s.onerror = () => {
-      setStatus("⚠️ Ошибка загрузки сети. Проверьте интернет.");
-      setTimeout(cancelMatchmaking, 2500);
+  // Прямой лёгкий NATS-протокол поверх стандартного WebSocket (без внешних библиотек!)
+  function connectNats(url, tag, onReady, onMsg) {
+    const ws = new WebSocket(url);
+    ws.binaryType = "arraybuffer";
+    let buf = "";
+
+    ws.onopen = () => {
+      ws.send('CONNECT {"verbose":false,"pedantic":false}\r\n');
+      ws.send("SUB misha_quad3d.* 1\r\n");
+      onReady(ws, tag);
     };
-    document.head.appendChild(s);
+
+    ws.onmessage = (ev) => {
+      const chunk = typeof ev.data === "string" ? ev.data : new TextDecoder().decode(ev.data);
+      buf += chunk;
+      let idx;
+      while ((idx = buf.indexOf("\r\n")) !== -1) {
+        const line = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        if (line.startsWith("PING")) {
+          ws.send("PONG\r\n");
+        } else if (line.startsWith("MSG ")) {
+          const parts = line.split(" ");
+          const subj = parts[1];
+          const bytes = parseInt(parts[parts.length - 1], 10);
+          // Вычитываем тело сообщения нужной байтовой длины
+          const enc = new TextEncoder();
+          let body = "", taken = 0;
+          for (let i = 0; i < buf.length && taken < bytes; i++) {
+            taken += enc.encode(buf[i]).length;
+            body += buf[i];
+          }
+          if (taken < bytes) { buf = line + "\r\n" + buf; break; }
+          buf = buf.slice(body.length + 2);
+          try { onMsg(subj, JSON.parse(body)); } catch (e) {}
+        }
+      }
+    };
+    wsList.push(ws);
+  }
+
+  function pubNats(subj, obj) {
+    const json = JSON.stringify(obj);
+    const byteLen = new TextEncoder().encode(json).length;
+    const pkt = `PUB ${subj} ${byteLen}\r\n${json}\r\n`;
+    wsList.forEach(w => { if (w && w.readyState === 1) w.send(pkt); });
   }
 
   function startOnlineMatchmaking() {
@@ -91,95 +122,87 @@
     if (btn) btn.disabled = true;
     if (cBtn) cBtn.style.display = "inline-block";
     netMode = "online"; started = false; remotePlayers = {};
-    setStatus("⏳ Подключаемся к серверам поиска игроков...");
+    roomSubj = "misha_quad3d.lobby_v6";
+    setStatus("⏳ Подключение к игровому серверу...");
 
-    loadMqtt(() => {
-      const BROKERS = [
-        "wss://broker." + "hivemq.com" + ":8884/mqtt",
-        "wss://test." + "mosquitto.org" + ":8081/mqtt",
-        "wss://broker." + "emqx.io" + ":8084/mqtt"
-      ];
-      const lobbyTopic = "misha_quad3d/global_lobby_v4";
-      const peers = new Map();
-      peers.set(MY_ID, Date.now());
-      let countdown = null, connectedAny = false;
+    const peers = new Map();
+    peers.set(MY_ID, Date.now());
+    let countdown = null, connected = false;
 
-      BROKERS.forEach((url, idx) => {
-        const c = window.mqtt.connect(url, { clientId: "misha_" + MY_ID + "_" + idx, connectTimeout: 8000 });
-        clients.push(c);
+    const onReady = (ws, tag) => {
+      if (!connected) {
+        connected = true;
+        setStatus(`🟢 В очереди [${tag}] (1/4). Ждём соперников...`);
+      }
+      pubNats("misha_quad3d.lobby_v6", { type: "hello", id: MY_ID });
+    };
 
-        c.on("connect", () => {
-          c.subscribe(lobbyTopic);
-          if (roomTopic) c.subscribe(roomTopic);
-          if (!connectedAny) {
-            connectedAny = true;
-            setStatus("🟢 В очереди (1/4). Ждём соперников...");
-          }
-          c.publish(lobbyTopic, JSON.stringify({ type: "hello", id: MY_ID }));
-        });
+    const onMsg = (subj, msg) => {
+      if (!msg || msg.id === MY_ID) return;
 
-        c.on("message", (topic, raw) => {
-          let msg;
-          try { msg = JSON.parse(raw.toString()); } catch (e) { return; }
-          if (!msg || msg.id === MY_ID) return;
+      if (subj === "misha_quad3d.lobby_v6" && !started) {
+        if (msg.type === "hello") {
+          if (peers.size < 4 || peers.has(msg.id)) peers.set(msg.id, Date.now());
+          const sorted = Array.from(peers.keys()).sort();
+          isHost = (sorted[0] === MY_ID);
 
-          if (topic === lobbyTopic && !started) {
-            if (msg.type === "hello") {
-              if (peers.size < 4 || peers.has(msg.id)) peers.set(msg.id, Date.now());
-              const sorted = Array.from(peers.keys()).sort();
-              isHost = (sorted[0] === MY_ID);
-
-              if (peers.size >= 2 && countdown === null) {
-                countdown = 5;
-                lobbyTimer = setInterval(() => {
-                  countdown--;
-                  if (countdown <= 0) {
-                    clearInterval(lobbyTimer);
-                    if (isHost) {
-                      const rId = "misha_quad3d/race_" + sorted.join("_");
-                      pubAll(lobbyTopic, { type: "go", id: MY_ID, room: rId, players: sorted });
-                      enterRaceRoom(rId, sorted);
-                    }
-                  } else {
-                    setStatus(`🟢 Игроков: ${peers.size}/4! Старт через ${countdown}с...`);
-                  }
-                }, 1000);
-              }
-              if (peers.size >= 4 && isHost) {
+          if (peers.size >= 2 && countdown === null) {
+            countdown = 5;
+            lobbyTimer = setInterval(() => {
+              countdown--;
+              if (countdown <= 0) {
                 clearInterval(lobbyTimer);
-                const rId = "misha_quad3d/race_" + sorted.join("_");
-                pubAll(lobbyTopic, { type: "go", id: MY_ID, room: rId, players: sorted });
-                enterRaceRoom(rId, sorted);
-              } else if (countdown !== null) {
-                setStatus(`🟢 Игроков: ${peers.size}/4! Старт через ${countdown}с...`);
+                if (isHost) {
+                  const rId = "misha_quad3d.race_" + sorted.join("_");
+                  pubNats("misha_quad3d.lobby_v6", { type: "go", id: MY_ID, room: rId, players: sorted });
+                  enterRaceRoom(rId, sorted);
+                }
+              } else {
+                setStatus(`🟢 Найдено игроков: ${peers.size}/4! Старт через ${countdown}с...`);
               }
-            } else if (msg.type === "go" && Array.isArray(msg.players) && msg.players.includes(MY_ID)) {
-              enterRaceRoom(msg.room, msg.players);
-            }
-          } else if (topic === roomTopic && msg.type === "pos") {
-            msg.lastSeen = Date.now();
-            remotePlayers[msg.id] = msg;
+            }, 1000);
           }
-        });
-      });
-
-      helloIv = setInterval(() => {
-        if (!started) pubAll(lobbyTopic, { type: "hello", id: MY_ID });
-      }, 1000);
-
-      const cleanIv = setInterval(() => {
-        if (started) { clearInterval(cleanIv); return; }
-        const now = Date.now();
-        let changed = false;
-        peers.forEach((ts, id) => {
-          if (id !== MY_ID && now - ts > 6000) { peers.delete(id); changed = true; }
-        });
-        if (changed && peers.size < 2 && countdown !== null) {
-          clearInterval(lobbyTimer); lobbyTimer = null; countdown = null;
-          setStatus("🟢 Соперник вышел (1/4). Ждём нового игрока...");
+          if (peers.size >= 4 && isHost) {
+            clearInterval(lobbyTimer);
+            const rId = "misha_quad3d.race_" + sorted.join("_");
+            pubNats("misha_quad3d.lobby_v6", { type: "go", id: MY_ID, room: rId, players: sorted });
+            enterRaceRoom(rId, sorted);
+          } else if (countdown !== null) {
+            setStatus(`🟢 Найдено игроков: ${peers.size}/4! Старт через ${countdown}с...`);
+          }
+        } else if (msg.type === "go" && Array.isArray(msg.players) && msg.players.includes(MY_ID)) {
+          enterRaceRoom(msg.room, msg.players);
         }
-      }, 1000);
-    });
+      } else if (subj === roomSubj && msg.type === "pos") {
+        msg.lastSeen = Date.now();
+        remotePlayers[msg.id] = msg;
+      }
+    };
+
+    connectNats("wss://demo." + "nats.io" + ":8443", "NATS", onReady, onMsg);
+
+    setTimeout(() => {
+      if (!connected && netMode === "online") {
+        setStatus("⚠️ Сервер NATS недоступен у вашего провайдера.");
+      }
+    }, 5000);
+
+    helloIv = setInterval(() => {
+      if (!started) pubNats("misha_quad3d.lobby_v6", { type: "hello", id: MY_ID });
+    }, 1000);
+
+    const cleanIv = setInterval(() => {
+      if (started) { clearInterval(cleanIv); return; }
+      const now = Date.now();
+      let changed = false;
+      peers.forEach((ts, id) => {
+        if (id !== MY_ID && now - ts > 6000) { peers.delete(id); changed = true; }
+      });
+      if (changed && peers.size < 2 && countdown !== null) {
+        clearInterval(lobbyTimer); lobbyTimer = null; countdown = null;
+        setStatus("🟢 Соперник вышел (1/4). Ждём нового игрока...");
+      }
+    }, 1000);
   }
 
   function enterRaceRoom(rId, playersList) {
@@ -187,8 +210,7 @@
     started = true;
     if (lobbyTimer) clearInterval(lobbyTimer);
     if (helloIv) clearInterval(helloIv);
-    roomTopic = rId;
-    clients.forEach(c => { if (c && c.connected) c.subscribe(roomTopic); });
+    roomSubj = rId;
     const cBtn = document.getElementById("mp-cancel-btn");
     if (cBtn) cBtn.style.display = "none";
     setStatus(`🏁 Гонка на ${playersList.length} игроков! Поехали!`);
@@ -197,7 +219,7 @@
 
   setInterval(() => {
     if (netMode === "online" && started && typeof quadGroup !== "undefined" && typeof gameState !== "undefined" && gameState === "play") {
-      pubAll(roomTopic, {
+      pubNats(roomSubj, {
         type: "pos",
         id: MY_ID,
         x: +quadGroup.position.x.toFixed(2),
