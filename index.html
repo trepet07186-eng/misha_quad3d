@@ -41,14 +41,6 @@
   #modal { display: none; position: fixed; inset: 0; background: rgba(15,23,42,0.82); align-items: center; justify-content: center; z-index: 25; }
   .card { background: #0f172a; border: 3px solid #facc15; border-radius: 22px; padding: 26px 34px; text-align: center; color: #fff; max-width: 460px; }
 </style>
-<meta name="theme-color" content="#0f172a">
-<meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Квадро 3D">
-<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
-<link rel="apple-touch-icon" sizes="512x512" href="icon-512.png">
-<link rel="manifest" href="manifest.json">
 </head>
 <body>
 <div id="start-modal" style="position:fixed; inset:0; background:rgba(15,23,42,0.9); backdrop-filter:blur(8px); display:flex; align-items:center; justify-content:center; z-index:30; padding:14px;">
@@ -2007,11 +1999,7 @@ function exitGameApp() {
   }, 350);
 })();
 </script>
-<script>
-if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
-  navigator.serviceWorker.register('./sw.js').then(function(reg) { reg.update(); }).catch(function(){});
-}
-</script>
+<script src="mp_net.js"></script>
 </body>
 
 </html>
