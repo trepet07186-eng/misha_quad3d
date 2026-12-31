@@ -89,7 +89,7 @@
     setStatus("⏳ Подключаемся к серверу поиска игроков...");
 
     loadMqtt(() => {
-      const url = "wss://broker.emqx.io" + ":8084/mqtt";
+      const url = "wss://test.mosquitto.org" + ":8081";
       mqttClient = window.mqtt.connect(url, { clientId: "misha_" + MY_ID, connectTimeout: 6000 });
 
       mqttClient.on("connect", () => {
@@ -115,7 +115,7 @@
           const now = Date.now();
           let changed = false;
           peers.forEach((ts, id) => {
-            if (id !== MY_ID && now - ts > 3500) { peers.delete(id); changed = true; }
+            if (id !== MY_ID && now - ts > 5500) { peers.delete(id); changed = true; }
           });
           if (changed && peers.size < 2 && countdown !== null) {
             clearInterval(lobbyTimer); lobbyTimer = null; countdown = null;
