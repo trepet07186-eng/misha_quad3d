@@ -57,7 +57,7 @@
   function loadMqtt(cb) {
     if (window.mqtt) return cb();
     const s = document.createElement("script");
-    s.src = "https://jsdelivr.net" + "/npm/mqtt@5.10.1/" + "dist/mqtt.min.js";
+    s.src = "https://cdn." + "jsdelivr.net" + "/npm/mqtt@5.10.1/" + "dist/mqtt.min.js";
     s.onload = cb;
     s.onerror = () => {
       setStatus("⚠️ Нет связи с сервером — запускаем гонку с ботами!");
